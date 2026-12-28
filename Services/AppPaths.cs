@@ -5,7 +5,7 @@ namespace voboX.Services;
 /// <summary>应用路径管理</summary>
 public static class AppPaths
 {
-    /// <summary>应用数据目录（SQLite 仓库 / 设置 / 录音）</summary>
+    /// <summary>设置与崩溃日志目录</summary>
     public static string DataDir
     {
         get
@@ -16,9 +16,6 @@ public static class AppPaths
             return dir;
         }
     }
-
-    /// <summary>SQLite 仓库文件</summary>
-    public static string DbPath => Path.Combine(DataDir, "voboX.db");
 
     /// <summary>录音输出目录（Box\recordBox）</summary>
     public static string RecordingsDir

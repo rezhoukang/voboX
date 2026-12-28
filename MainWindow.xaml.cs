@@ -17,11 +17,9 @@ namespace voboX;
 /// </summary>
 public partial class MainWindow : Window
 {
-    private readonly AudioRepository _repo;
     private readonly SettingsService _settings;
     private readonly AudioPlayerService _player;
     private readonly AudioRecorderService _recorder;
-    private readonly TempboxService _tempbox;
 
     private readonly List<AudioItem> _allItems = new();
     private AudioItem? _current;
@@ -35,12 +33,6 @@ public partial class MainWindow : Window
     private ListBoxItem? _dragItem;
     private bool _suppressDragClick;   // 右键菜单弹出后，忽略下一次左键拖拽（防误复制）
     private readonly ContextMenu _fileMenu = new(); // 复用同一菜单实例，避免右键菜单闪烁
-
-    // ===== 拖拽延迟复制状态：真正拖出窗口边界后才生成 tempBox 副本 =====
-    private List<string>? _dragSrcPaths;      // 本次拖拽的原始路径
-    private List<string>? _dragCreatedCopies; // 已生成的副本路径（供取消时回收）
-    private DataObject? _dragData;            // 拖拽数据（移出边界后替换为副本路径）
-    private bool _dragCopied;                 // 是否已生成副本
 
     // ===== 录制：最大时长限制（静态常量，不用魔法值）+ 实时计时 =====
     /// <summary>最大录制时长，超过后自动停止并保存（当前 999 秒）</summary>
@@ -57,11 +49,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _repo = new AudioRepository(AppPaths.DbPath);
         _settings = new SettingsService(Path.Combine(AppPaths.DataDir, "settings.json"));
         _player = new AudioPlayerService();
         _recorder = new AudioRecorderService();
-        _tempbox = new TempboxService(() => _settings.ResolveTempboxDir());
 
         _player.PositionChanged += OnPositionChanged;
         _player.PlaybackFinished += OnPlaybackFinished;
@@ -69,8 +59,6 @@ public partial class MainWindow : Window
         _recordTimer.Tick += RecordTimer_Tick;
 
         FileList.ContextMenu = _fileMenu; // 复用同一个菜单实例，避免右键菜单闪烁
-        // 拖拽循环中持续回调：用于“移出窗口边界才复制副本”的延迟复制逻辑
-        DragDrop.AddQueryContinueDragHandler(FileList, OnQueryContinueDrag);
         Topmost = _settings.Settings.AlwaysOnTop;
         UpdatePinVisual();
         ApplyAutoStart(_settings.Settings.AutoStart);
@@ -120,7 +108,7 @@ public partial class MainWindow : Window
             Width = 48,   // 收起按钮 22x48 → 反转 48x22
             Height = 22,
         };
-        _navRefresh.Icon = "\uE72C"; // Refresh 图标
+        _navRefresh.Glyph = "\uE72C"; // Refresh 图标
         _navRefresh.Clicked += RefreshNav;
         _navRefresh.Hide();
 
@@ -180,7 +168,7 @@ public partial class MainWindow : Window
         }
         if (_navButton is not null)
         {
-            _navButton.Icon = _navExpanded ? "\uE76C" : "\uE76B";
+            _navButton.Glyph = _navExpanded ? "\uE76C" : "\uE76B";
             _navButton.Left = _navExpanded
                 ? Left - 200 - _navButton.Width   // 导航栏左边（收起按钮）
                 : Left - _navButton.Width;         // 主窗口左侧外（展开按钮）
@@ -234,7 +222,7 @@ public partial class MainWindow : Window
                     ? PinyinService.Matches(a.DisplayName, keyword)
                     : Path.GetFileNameWithoutExtension(a.DisplayName).Contains(keyword, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            // 只对命中的文件读时长（从 1000 次文件打开降到命中数）
+            // 只对命中的文件读时长
             foreach (var m in matched)
                 m.DurationMs = FolderService.GetDuration(m.FilePath);
             _allItems.AddRange(matched);
@@ -252,17 +240,11 @@ public partial class MainWindow : Window
             _ => _allItems.OrderByDescending(a => a.AddedAt), // time：新→旧
         };
 
-        var visible = string.IsNullOrEmpty(keyword)
-            ? sorted
-            : sorted.Where(a => _pinyinEnabled
-                ? PinyinService.Matches(a.DisplayName, keyword)
-                : Path.GetFileNameWithoutExtension(a.DisplayName).Contains(keyword, StringComparison.OrdinalIgnoreCase));
-
-        // 必须赋新实例：ItemsSource 引用相同会被 WPF 视为无变化，列表不会刷新
-        FileList.ItemsSource = visible.ToList();
+        var visible = sorted.ToList();
+        FileList.ItemsSource = visible;
         FileCountText.Text = string.IsNullOrEmpty(keyword)
-            ? $"{Path.GetFileName(_currentFolder.TrimEnd(Path.DirectorySeparatorChar))}（{visible.Count()}）"
-            : $"{ScopeLabel()}（{visible.Count()}）";
+            ? $"{Path.GetFileName(_currentFolder.TrimEnd(Path.DirectorySeparatorChar))}（{visible.Count}）"
+            : $"{ScopeLabel()}（{visible.Count}）";
         SelectedCountText.Text = "已选择 0 个文件";
         UpdateSelectAllState();
     }
@@ -592,7 +574,7 @@ public partial class MainWindow : Window
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var win = new SettingsWindow(_settings, _repo) { Owner = this };
+        var win = new SettingsWindow(_settings) { Owner = this };
         win.ShowDialog();
         ApplyAutoStart(_settings.Settings.AutoStart);
         Topmost = _settings.Settings.AlwaysOnTop;
@@ -959,9 +941,10 @@ public partial class MainWindow : Window
         try
         {
             AudioCropService.Crop(_current.FilePath, Waveform.SelectionStart, Waveform.SelectionEnd, dlg.FileName);
-            // 输出在 voboX 内 → 物理文件直接可见；否则登记 log 索引到当前文件夹
-            if (!FolderService.IsInside(dlg.FileName, FolderService.Root))
-                FolderService.AddIndexLog(_currentFolder, dlg.FileName);
+            // 跨目录搜索时把另存结果登记到所选条目的分组。
+            if (!FolderService.IsInside(dlg.FileName, FolderService.Root) &&
+                !FolderService.IsInside(dlg.FileName, _current.FolderPath))
+                FolderService.AddIndexLog(_current.FolderPath, dlg.FileName);
             ReloadSamples();
             MessageBox.Show(this, "裁剪完成：\n" + dlg.FileName, "voboX");
         }
@@ -971,11 +954,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// 直接裁剪：不弹保存对话框，直接保存到当前文件夹；
-    /// 然后删除原文件（voboX 内物理文件）或移除索引（外部索引，源文件保留），并弹出重命名。
-    /// 重命名对话框取消 = 不做任何操作（不会删原文件）。
-    /// </summary>
+    /// <summary>直接裁剪到条目所属文件夹，确认名称后再写入。</summary>
     private void DirectCropButton_Click(object sender, RoutedEventArgs e)
     {
         if (_current is null) return;
@@ -985,12 +964,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        var targetDir = _currentFolder; // 目标目录 = 当前所在文件夹（原地保存）
-
-        // 先弹重命名（取消则什么都不做，安全）：默认沿用原名 = 原地替换
+        var item = _current;
+        var action = item.IsIndexed ? "裁剪后移除本组索引，保留外部原件。" : "裁剪结果将替换本地原件。";
         var dlg = new InputDialog("直接裁剪",
-            $"裁剪后将删除原文件/移除索引。\n当前名称：{_current.DisplayName}\n输入新名称（自动补 .wav）：",
-            Path.GetFileNameWithoutExtension(_current.DisplayName))
+            $"{action}\n当前名称：{item.DisplayName}\n输入新名称（自动补 .wav）：",
+            Path.GetFileNameWithoutExtension(item.DisplayName))
         { Owner = this };
         if (dlg.ShowDialog() != true) return;
         var newName = dlg.Value.Trim();
@@ -1001,46 +979,13 @@ public partial class MainWindow : Window
             ? newName
             : newName + ".wav";
 
-        var outputPath = Path.Combine(targetDir, newDisplay);
-        var origPath = _current.FilePath;
-
-        // 同名冲突检查（排除即将被删除/移除索引的原条目本身）
-        var conflict = FileList.Items.Cast<AudioItem>()
-            .Any(o => !o.FilePath.Equals(origPath, StringComparison.OrdinalIgnoreCase) &&
-                      o.DisplayName.Equals(newDisplay, StringComparison.OrdinalIgnoreCase));
-        if (conflict) { MessageBox.Show(this, $"已存在同名条目：{newDisplay}", "voboX"); return; }
-        if (File.Exists(outputPath) &&
-            !outputPath.Equals(origPath, StringComparison.OrdinalIgnoreCase))
-        {
-            MessageBox.Show(this, $"目标文件已存在：\n{outputPath}", "voboX");
-            return;
-        }
-
-        // 若正在播放该文件：先停止释放句柄，否则删除会因占用抛 IOException
-        if (_player.CurrentPath is string cur &&
-            cur.Equals(origPath, StringComparison.OrdinalIgnoreCase))
-        {
-            _player.Stop();
-            StopPlayingFlag();
-            UpdatePlayIcon();
-            Waveform.Playhead = 0;
-        }
-
-        // 先裁到本目录临时文件（输出可能覆盖原文件 → 不能边读边写原路径）
-        var tempPath = Path.Combine(targetDir, $".voboX_crop_{Guid.NewGuid():N}.tmp");
+        StopPlaybackFor(item);
         try
         {
-            AudioCropService.Crop(origPath, Waveform.SelectionStart, Waveform.SelectionEnd, tempPath);
-
-            // 删除原文件：voboX 内物理文件直接删；外部索引只移除 log 登记行（源文件保留）
-            FolderService.RemoveEntry(targetDir, _current);
-
-            // 临时文件落位为最终文件（已确认无重名）
-            File.Move(tempPath, outputPath);
-
+            var outputPath = AudioCropService.CropInPlace(item, Waveform.SelectionStart, Waveform.SelectionEnd, newDisplay);
             ReloadSamples();
             var newItem = FileList.Items.Cast<AudioItem>()
-                .FirstOrDefault(i => i.FilePath.Equals(outputPath, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(i => !i.IsIndexed && i.FilePath.Equals(outputPath, StringComparison.OrdinalIgnoreCase));
             if (newItem is not null)
                 FileList.SelectedItem = newItem;
 
@@ -1048,9 +993,17 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             MessageBox.Show(this, "直接裁剪失败：\n" + ex.Message, "voboX");
         }
+    }
+
+    private void StopPlaybackFor(AudioItem item)
+    {
+        if (!string.Equals(_player.CurrentPath, item.FilePath, StringComparison.OrdinalIgnoreCase)) return;
+        _player.Stop();
+        StopPlayingFlag();
+        UpdatePlayIcon();
+        Waveform.Playhead = 0;
     }
 
     // ================= 右键菜单（移除） =================
@@ -1073,7 +1026,7 @@ public partial class MainWindow : Window
         // 复用同一个 ContextMenu 实例重建菜单项（避免每次新建导致闪烁）
         _fileMenu.Items.Clear();
 
-        // 重命名：仅单文件可用；改的是显示别名，物理文件不动，外部索引也能改
+        // 单选重命名：本地文件改文件名，外部索引修改所属分组的别名。
         var rename = new MenuItem { Header = "重命名" };
         if (FileList.SelectedItems.Count != 1)
             rename.IsEnabled = false;
@@ -1092,43 +1045,16 @@ public partial class MainWindow : Window
             var newDisplay = Path.GetExtension(newName).Equals(".wav", StringComparison.OrdinalIgnoreCase)
                 ? newName
                 : newName + ".wav";
-            // 与当前列表其他条目显示名冲突检查
-            var conflict = FileList.Items.Cast<AudioItem>()
-                .Any(o => !ReferenceEquals(o, item) &&
-                          o.DisplayName.Equals(newDisplay, StringComparison.OrdinalIgnoreCase));
-            if (conflict) { MessageBox.Show(this, $"已存在同名条目：{newDisplay}", "voboX"); return; }
-            // 物理文件（在本文件夹内）：直接改物理文件名；外部索引文件：写显示别名
-            if (FolderService.IsInside(item.FilePath, _currentFolder))
+            try
             {
-                // 若正在播放该文件，先停止释放句柄，避免移动失败
-                if (_player.CurrentPath is string cur &&
-                    cur.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    _player.Stop();
-                    StopPlayingFlag();
-                    UpdatePlayIcon();
-                    Waveform.Playhead = 0;
-                }
-                var newPath = Path.Combine(Path.GetDirectoryName(item.FilePath)!, newDisplay);
-                try
-                {
-                    File.Move(item.FilePath, newPath);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, "重命名失败：\n" + ex.Message, "voboX");
-                    return;
-                }
-                // 该物理文件若曾登记过别名，改名后清理旧路径的登记行
-                FolderService.SetAlias(_currentFolder, item.FilePath, "");
+                if (!item.IsIndexed) StopPlaybackFor(item);
+                FolderService.RenameEntry(item, newDisplay);
+                ReloadSamples();
             }
-            else
+            catch (Exception ex)
             {
-                var physical = Path.GetFileName(item.FilePath);
-                FolderService.SetAlias(_currentFolder, item.FilePath,
-                    physical.Equals(newDisplay, StringComparison.OrdinalIgnoreCase) ? "" : newDisplay);
+                MessageBox.Show(this, "重命名失败：\n" + ex.Message, "voboX");
             }
-            ReloadSamples();
         };
         _fileMenu.Items.Add(rename);
 
@@ -1137,8 +1063,9 @@ public partial class MainWindow : Window
         {
             var sel = FileList.SelectedItems.Cast<AudioItem>().ToList();
             if (sel.Count == 0) return;
+            var indexed = sel.Count(i => i.IsIndexed);
             if (MessageBox.Show(this,
-                    $"确定移除 {sel.Count} 个条目吗？\n（voboX 内文件会被删除；外部索引只删 log，源文件保留）",
+                    $"确定移除 {sel.Count} 个条目吗？\n将删除 {sel.Count - indexed} 个本地文件，解除 {indexed} 个外部索引。",
                     "voboX", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
 
@@ -1159,17 +1086,17 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    FolderService.RemoveEntry(_currentFolder, item);
+                    FolderService.RemoveEntry(item);
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    failed.Add(item.DisplayName);
+                    failed.Add($"{item.DisplayName}（{ex.Message}）");
                 }
             }
             ReloadSamples();
             if (failed.Count > 0)
                 MessageBox.Show(this,
-                    $"以下文件无法删除（可能正被其他程序使用）：\n" + string.Join("\n", failed),
+                    $"以下条目移除失败：\n" + string.Join("\n", failed),
                     "voboX", MessageBoxButton.OK, MessageBoxImage.Warning);
         };
         _fileMenu.Items.Add(remove);
@@ -1250,56 +1177,48 @@ public partial class MainWindow : Window
             dragItems = new List<AudioItem> { (AudioItem)_dragItem.DataContext };
         _dragItem = null;
 
-        // 先以原始路径建立拖拽（不复制）；真正拖出窗口边界后才生成 tempBox 副本，
-        // 避免“在窗口内随便一拖就复制”造成磁盘压力。
-        var srcPaths = dragItems.Where(i => File.Exists(i.FilePath)).Select(i => i.FilePath).ToList();
-        if (srcPaths.Count == 0) return;
-
-        var data = new DataObject(DataFormats.FileDrop, srcPaths.ToArray());
-        data.SetData(InternalDragFormat, true); // 标记内部拖出：拖回应用窗口时整窗禁止释放
-
-        // 记录拖拽状态，供 QueryContinueDrag 回调使用
-        _dragSrcPaths = srcPaths;
-        _dragCreatedCopies = null;
-        _dragData = data;
-        _dragCopied = false;
-
-        DragDrop.DoDragDrop(FileList, data, DragDropEffects.Copy);
-        // DoDragDrop 返回后，QueryContinueDrag 最后一次回调已负责清理状态
+        try
+        {
+            DragCopies(dragItems.Select(item => item.FilePath).ToArray());
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "拖出失败，已取消本次拖拽。\n" + ex.Message, "voboX");
+        }
     }
 
-    /// <summary>拖拽循环中持续触发：鼠标移出窗口边界才生成副本；拖拽取消时回收已生成的副本</summary>
-    private void OnQueryContinueDrag(object sender, QueryContinueDragEventArgs e)
+    private void DragCopies(string[] sources)
     {
-        if (_dragSrcPaths is null) return;
+        using var copies = new TempboxService(_settings.ResolveTempboxDir(), sources);
+        var data = new DataObject(DataFormats.FileDrop, copies.Destinations);
+        data.SetData(InternalDragFormat, true);
+        Exception? copyError = null;
 
-        if (!_dragCopied && IsOutsideAppWindows())
+        void OnQueryContinueDrag(object sender, QueryContinueDragEventArgs e)
         {
-            _dragCopied = true;
-            _dragCreatedCopies = _dragSrcPaths.Select(p =>
+            if (e.EscapePressed || e.Action == DragAction.Cancel || !IsOutsideAppWindows()) return;
+            try
             {
-                try { return _tempbox.CreateCopy(p); }
-                catch { return p; }
-            }).ToList();
-            _dragData?.SetData(DataFormats.FileDrop, _dragCreatedCopies.ToArray());
-        }
-        else if (e.Action == DragAction.Cancel && _dragCreatedCopies is not null)
-        {
-            // 拖拽被取消（ESC）：回收已生成的副本，避免 tempBox 堆积
-            foreach (var c in _dragCreatedCopies)
-            {
-                try { if (File.Exists(c)) File.Delete(c); } catch { }
+                copies.CreateCopies();
             }
-            _dragCreatedCopies = null;
+            catch (Exception ex)
+            {
+                copyError = ex;
+                e.Action = DragAction.Cancel;
+                e.Handled = true;
+            }
         }
 
-        // 拖拽结束（Drop / Cancel）：清理本次状态
-        if (e.Action != DragAction.Continue)
+        DragDrop.AddQueryContinueDragHandler(FileList, OnQueryContinueDrag);
+        try
         {
-            _dragSrcPaths = null;
-            _dragData = null;
-            _dragCopied = false;
-            _dragCreatedCopies = null;
+            var effect = DragDrop.DoDragDrop(FileList, data, DragDropEffects.Copy);
+            if (copyError is not null) throw new IOException($"无法创建临时副本。{copyError.Message}", copyError);
+            if (effect.HasFlag(DragDropEffects.Copy)) copies.KeepCopies();
+        }
+        finally
+        {
+            DragDrop.RemoveQueryContinueDragHandler(FileList, OnQueryContinueDrag);
         }
     }
 

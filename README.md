@@ -51,14 +51,13 @@
 |---|---|
 | C# / WPF | .NET 8（`net8.0-windows`） |
 | NAudio | 播放、录音、波形提取、裁剪 |
-| SQLite (Microsoft.Data.Sqlite) | 音频信息索引 |
 | Inno Setup | 安装包制作 |
 
 ---
 
 ## 安装与使用
 
-1. 下载 `voboX-Setup-1.0.1.exe`（约 48MB，64 位，用户级安装、无需管理员）
+1. 从 [GitHub Releases](https://github.com/rezhoukang/voboX/releases/latest) 下载 Windows x64 安装包，内含 .NET 8 桌面运行时，支持用户级安装。
 2. 安装完成后从开始菜单启动
 
 ---
@@ -68,7 +67,7 @@
 | 内容 | 路径 |
 |---|---|
 | Box 音频目录（voboX 分组 / 未分类 / cutBox / recordBox / tempBox） | 随安装目录（`...\voboX\Box`） |
-| 设置与数据库 | `%LocalAppData%\voboX`（settings.json + voboX.db，换版本不丢失） |
+| 设置 | `%LocalAppData%\voboX\settings.json` |
 
 ---
 ## 说明

@@ -25,7 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # ================= EDIT VERSION HERE =================
-$Version = "1.0.2"
+$Version = "1.0.3"
 # =====================================================
 
 $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path

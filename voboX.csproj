@@ -8,15 +8,14 @@
     <UseWPF>true</UseWPF>
     <ApplicationIcon>Assets\voboX.ico</ApplicationIcon>
     <!-- 版本号：与 installer\voboX.iss 的 MyAppVersion 保持一致 -->
-    <Version>1.0.2</Version>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
-    <FileVersion>1.0.2.0</FileVersion>
+    <Version>1.0.3</Version>
+    <AssemblyVersion>1.0.3.0</AssemblyVersion>
+    <FileVersion>1.0.3.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="TinyPinyin.Net" Version="1.0.2" />
     <Resource Include="Assets\voboX.ico" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
     <PackageReference Include="NAudio" Version="2.3.0" />
   </ItemGroup>
 

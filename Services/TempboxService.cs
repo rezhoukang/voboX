@@ -2,30 +2,47 @@ using System.IO;
 
 namespace voboX.Services;
 
-/// <summary>
-/// tempBox 临时副本：文件拖出到外部软件前，先复制一份副本到 tempBox，
-/// 保证各软件对片段的修改互不影响。
-/// 命名规则：原文件名 + temp + 时间戳。不自动清理。
-/// </summary>
-public class TempboxService
+/// <summary>一次拖出的临时副本。拖拽数据只包含副本路径，移出窗口后再复制。</summary>
+public sealed class TempboxService : IDisposable
 {
-    private readonly Func<string> _dirProvider;
+    private readonly string[] _sources;
+    private readonly string[] _destinations;
+    private int _createdCount;
 
-    public TempboxService(Func<string> dirProvider) => _dirProvider = dirProvider;
+    public string[] Destinations => _destinations.ToArray();
 
-    /// <summary>tempBox 目录（跟随设置实时变化）</summary>
-    public string TempboxDir => _dirProvider();
-
-    /// <summary>把源文件复制到 tempBox（原文件名 + temp + 时间戳），返回副本路径</summary>
-    public string CreateCopy(string sourcePath)
+    public TempboxService(string directory, string[] sources)
     {
-        var dir = _dirProvider();
-        Directory.CreateDirectory(dir);
-        var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
-        // 时间戳含毫秒：避免同一秒内多次拖拽同一文件时文件名冲突（File.Copy overwrite:false 会静默失败）
-        var name = $"{Path.GetFileNameWithoutExtension(sourcePath)}_temp_{DateTime.Now:yyyyMMdd_HHmmssfff}{ext}";
-        var dest = Path.Combine(dir, name);
-        File.Copy(sourcePath, dest, overwrite: false);
-        return dest;
+        _sources = sources;
+        var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmssfff");
+        _destinations = sources.Select((path, index) => Path.Combine(directory,
+            $"{Path.GetFileNameWithoutExtension(path)}_temp_{timestamp}_{index}{Path.GetExtension(path)}"))
+            .ToArray();
+    }
+
+    public void CreateCopies()
+    {
+        while (_createdCount < _sources.Length)
+        {
+            // 先独占创建目标再记入清理列表，写到一半失败也能回收，源文件的只读属性不会传给副本。
+            using var input = File.OpenRead(_sources[_createdCount]);
+            using var output = new FileStream(_destinations[_createdCount], FileMode.CreateNew, FileAccess.Write);
+            _createdCount++;
+            input.CopyTo(output);
+        }
+    }
+
+    // 外部程序确认接收后保留副本，其余情况由 Dispose 回收。
+    public void KeepCopies() => _createdCount = 0;
+
+    public void Dispose()
+    {
+        while (_createdCount > 0)
+        {
+            var path = _destinations[--_createdCount];
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 }

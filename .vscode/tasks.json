@@ -19,7 +19,7 @@
         {
             "label": "voboX: 构建",
             "type": "shell",
-            "command": "dotnet build",
+            "command": "dotnet build voboX.csproj",
             "problemMatcher": "$msCompile",
             "group": "build"
         }

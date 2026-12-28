@@ -11,7 +11,7 @@ obj/
 # ===================== voboX 运行时数据（不入库） =====================
 # 拖出副本 / 裁剪输出目录（Box\Tempbox / Box\Cutbox）
 Box/
-# 数据库与设置兜底（默认在 %LOCALAPPDATA%\voboX，这里防误提交）
+# 旧版数据库文件和本地设置（防误提交）
 *.db
 settings.json
 

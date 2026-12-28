@@ -11,7 +11,7 @@ public partial class NavButtonWindow : Window
     public event Action? Clicked;
 
     /// <summary>设置按钮图标（MDL2 字符）</summary>
-    public string Icon
+    public string Glyph
     {
         set => Btn.Tag = value;
     }

@@ -11,7 +11,6 @@ public partial class SettingsWindow : Window
     public record SortOption(string Key, string Label);
 
     private readonly SettingsService _settings;
-    private readonly AudioRepository _repo;
 
     private static readonly SortOption[] SortOptions =
     {
@@ -24,11 +23,10 @@ public partial class SettingsWindow : Window
         new("durationAsc", "时长（短→长）"),
     };
 
-    public SettingsWindow(SettingsService settings, AudioRepository repo)
+    public SettingsWindow(SettingsService settings)
     {
         InitializeComponent();
         _settings = settings;
-        _repo = repo;
 
         // 录制设备
         var devices = AudioRecorderService.GetDeviceNames();

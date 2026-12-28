@@ -4,27 +4,23 @@ using System.Runtime.CompilerServices;
 namespace voboX.Models;
 
 /// <summary>
-/// 音频条目（仓库索引中的一条记录，指向磁盘上的原始文件，不复制原文件）
+/// 音频条目（指向磁盘上的音频文件）
 /// </summary>
 public class AudioItem : INotifyPropertyChanged
 {
     private bool _isPlaying;
     private bool _isSelected;
 
-    /// <summary>SQLite 主键</summary>
-    public long Id { get; set; }
+    /// <summary>条目所属的 Box 文件夹。全局搜索时每个条目也保留自己的归属。</summary>
+    public required string FolderPath { get; init; }
 
-    /// <summary>原始文件完整路径（索引指向，非副本）</summary>
-    public string FilePath { get; set; } = "";
+    /// <summary>外部索引只操作所属文件夹的 log.txt，保留源文件。</summary>
+    public required bool IsIndexed { get; init; }
+
+    public required string FilePath { get; init; }
 
     /// <summary>时长（毫秒）</summary>
     public long DurationMs { get; set; }
-
-    /// <summary>标签（逗号分隔）</summary>
-    public string Tags { get; set; } = "";
-
-    /// <summary>所属分组名（逗号分隔，查询时填充）</summary>
-    public string GroupNames { get; set; } = "";
 
     /// <summary>加入仓库时间</summary>
     public DateTime AddedAt { get; set; } = DateTime.Now;

@@ -94,66 +94,96 @@ public static class FolderService
         return (line[..i].Trim(), line[(i + 1)..].Trim());
     }
 
-    /// <summary>把外部文件登记到指定文件夹的 log 文件（每行一个路径，按解析后的路径去重）</summary>
+    // 同目录写完再替换，让磁盘写满、文件被占用等失败保留原索引。
+    private static void WriteLog(string log, IEnumerable<string> lines)
+    {
+        var temp = $"{log}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllLines(temp, lines, new System.Text.UTF8Encoding(false));
+            File.Move(temp, log, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
+    /// <summary>把外部文件登记到指定文件夹的 log 文件，按解析后的路径去重。</summary>
     public static void AddIndexLog(string folderDir, string sourcePath)
     {
         Directory.CreateDirectory(folderDir);
         var log = LogFile(folderDir);
         var lines = File.Exists(log) ? File.ReadAllLines(log).ToList() : new List<string>();
-        if (!lines.Any(l => ParseLogLine(l).Path.Equals(sourcePath, StringComparison.OrdinalIgnoreCase)))
-            lines.Add(sourcePath);
-        File.WriteAllLines(log, lines, new System.Text.UTF8Encoding(false));
+        if (lines.Any(l => ParseLogLine(l).Path.Equals(sourcePath, StringComparison.OrdinalIgnoreCase))) return;
+        lines.Add(sourcePath);
+        WriteLog(log, lines);
     }
 
-    /// <summary>
-    /// 设置某条目的显示别名（写入文件夹 log.txt）。
-    /// alias 为空 = 清除别名：物理文件直接移除登记行；外部索引保留纯路径行（索引不丢）。
-    /// </summary>
-    public static void SetAlias(string folderDir, string filePath, string alias)
+    /// <summary>重命名和直接裁剪都要检查所属文件夹的完整列表，包括搜索隐藏的条目。</summary>
+    public static void EnsureNameAvailable(AudioItem item, string name)
     {
-        Directory.CreateDirectory(folderDir);
-        var log = LogFile(folderDir);
-        var lines = File.Exists(log) ? File.ReadAllLines(log).ToList() : new List<string>();
-        var remain = new List<string>();
+        if (GetFolderPaths(item.FolderPath).Any(other =>
+                !other.FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase) &&
+                other.DisplayName.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException($"已存在同名条目：{name}");
+    }
+
+    public static void RenameEntry(AudioItem item, string name)
+    {
+        EnsureNameAvailable(item, name);
+        if (item.IsIndexed)
+        {
+            var alias = item.FileName.Equals(name, StringComparison.OrdinalIgnoreCase) ? "" : name;
+            UpdateLogEntry(item, alias);
+            return;
+        }
+
+        var destination = Path.Combine(item.FolderPath, name);
+        File.Move(item.FilePath, destination);
+        if (item.Alias.Length > 0)
+        {
+            try
+            {
+                UpdateLogEntry(item, null);
+            }
+            catch
+            {
+                File.Move(destination, item.FilePath);
+                throw;
+            }
+        }
+    }
+
+    /// <summary>移除真实文件或解除当前分组的索引，同一源文件在其他分组的记录独立保留。</summary>
+    public static void RemoveEntry(AudioItem item)
+    {
+        if (item.IsIndexed)
+            UpdateLogEntry(item, null);
+        else
+            File.Delete(item.FilePath);
+    }
+
+    // null 表示移除登记，空字符串表示保留路径并清除别名。
+    private static void UpdateLogEntry(AudioItem item, string? alias)
+    {
+        var log = LogFile(item.FolderPath);
+        var lines = File.ReadAllLines(log);
+        var updated = new List<string>();
         bool found = false;
         foreach (var line in lines)
         {
-            var (p, _) = ParseLogLine(line);
-            if (!p.Equals(filePath, StringComparison.OrdinalIgnoreCase))
+            if (!ParseLogLine(line).Path.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase))
             {
-                remain.Add(line);
+                updated.Add(line);
                 continue;
             }
+            if (!found && alias is not null)
+                updated.Add(alias.Length == 0 ? item.FilePath : $"{item.FilePath}|{alias}");
             found = true;
-            if (string.IsNullOrEmpty(alias))
-            {
-                // 清别名：物理文件移除登记行；外部索引保留纯路径行
-                if (!IsInside(filePath, folderDir)) remain.Add(filePath);
-            }
-            else
-            {
-                remain.Add($"{filePath}|{alias}");
-            }
         }
-        if (!found && !string.IsNullOrEmpty(alias))
-            remain.Add($"{filePath}|{alias}");
-        File.WriteAllLines(log, remain, new System.Text.UTF8Encoding(false));
-    }
-
-    /// <summary>移除条目：目录内物理文件直接删文件；外部索引从 log 文件移除该行</summary>
-    public static void RemoveEntry(string folderDir, AudioItem item)
-    {
-        if (IsInside(item.FilePath, folderDir))
-        {
-            if (File.Exists(item.FilePath)) File.Delete(item.FilePath);
-            return;
-        }
-        var log = LogFile(folderDir);
-        if (!File.Exists(log)) return;
-        var lines = File.ReadAllLines(log)
-            .Where(l => !ParseLogLine(l).Path.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        File.WriteAllLines(log, lines, new System.Text.UTF8Encoding(false));
+        if (!found) throw new IOException("索引已经变更，请刷新后重试。");
+        WriteLog(log, updated);
     }
 
     /// <summary>
@@ -193,17 +223,17 @@ public static class FolderService
     /// <summary>当前文件夹内容 = 物理音频文件 + log 索引（源文件真实存在才显示）</summary>
     public static List<AudioItem> GetFolderItems(string folderPath)
     {
-        var paths = new List<(string Path, string Alias)>();
-        if (Directory.Exists(folderPath)) CollectFolderPaths(folderPath, paths);
-        return paths.Select(BuildItem).ToList(); // 保持原始顺序，排序交给 MainWindow
+        var items = GetFolderPaths(folderPath);
+        foreach (var item in items) item.DurationMs = GetDuration(item.FilePath);
+        return items;
     }
 
     /// <summary>轻量收集当前文件夹（不读时长），供「先搜出文件、再加载时长」</summary>
     public static List<AudioItem> GetFolderPaths(string folderPath)
     {
-        var paths = new List<(string Path, string Alias)>();
-        if (Directory.Exists(folderPath)) CollectFolderPaths(folderPath, paths);
-        return paths.Select(BuildSkeleton).ToList();
+        var items = new List<AudioItem>();
+        if (Directory.Exists(folderPath)) CollectFolderPaths(folderPath, items);
+        return items;
     }
 
     // ================= 树 / 全局搜索 =================
@@ -212,31 +242,15 @@ public static class FolderService
     public static string BoxRoot =>
         Path.GetDirectoryName(Root.TrimEnd(Path.DirectorySeparatorChar)) ?? Root;
 
-    /// <summary>
-    /// 递归收集目录树下的音频项：物理 wav + 各层 log 索引（源文件真实存在才显示）。
-    /// 供「全局搜索（整个 Box，排除 tempBox）」与「voboX搜索（索引目录树）」范围使用，按路径去重。
-    /// </summary>
-    public static List<AudioItem> GetTreeItems(string rootDir, params string[] skipSubDirNames)
-    {
-        var paths = new List<(string Path, string Alias)>();
-        if (Directory.Exists(rootDir)) CollectTreePaths(rootDir, paths, skipSubDirNames);
-        return paths.Select(BuildItem).ToList();
-    }
-
-    /// <summary>轻量收集目录树（不读时长），供「先搜出文件、再加载时长」</summary>
+    /// <summary>先收集条目，搜索命中后再读取音频时长。</summary>
     public static List<AudioItem> GetTreePaths(string rootDir, params string[] skipSubDirNames)
     {
-        var paths = new List<(string Path, string Alias)>();
-        if (Directory.Exists(rootDir)) CollectTreePaths(rootDir, paths, skipSubDirNames);
-        return paths.Select(BuildSkeleton).ToList();
+        var items = new List<AudioItem>();
+        if (Directory.Exists(rootDir)) CollectTreePaths(rootDir, items, skipSubDirNames);
+        return items;
     }
 
-    /// <summary>收集单文件夹的音频路径：物理 wav + log 索引（源文件仍存在）</summary>
-    /// <summary>
-    /// 收集单文件夹的音频：物理 wav + log 登记的路径（物理与外部都带可选别名）。
-    /// log 里登记的物理文件只用于补别名（不重复加入）；外部文件作为索引加入。
-    /// </summary>
-    private static void CollectFolderPaths(string folderPath, List<(string Path, string Alias)> paths)
+    private static void CollectFolderPaths(string folderPath, List<AudioItem> items)
     {
         // 先读 log 建立 路径→别名 映射（物理文件别名与外部索引都在这里）
         var log = LogFile(folderPath);
@@ -253,22 +267,22 @@ public static class FolderService
         // 物理文件：直接枚举，查别名
         foreach (var f in Directory.EnumerateFiles(folderPath, "*.*"))
             if (IsAudio(f))
-                paths.Add((f, aliasByPath.TryGetValue(f, out var a) ? a : ""));
+                items.Add(BuildItem(folderPath, f, aliasByPath.GetValueOrDefault(f, ""), isIndexed: false));
         // log 登记的外部文件（不在本目录内）
         foreach (var kv in aliasByPath)
             if (!IsInside(kv.Key, folderPath))
-                paths.Add((kv.Key, kv.Value));
+                items.Add(BuildItem(folderPath, kv.Key, kv.Value, isIndexed: true));
     }
 
     /// <summary>递归收集目录树（跳过指定子目录，如 tempBox）</summary>
-    private static void CollectTreePaths(string dir, List<(string Path, string Alias)> paths, string[] skipSubDirNames)
+    private static void CollectTreePaths(string dir, List<AudioItem> items, string[] skipSubDirNames)
     {
-        CollectFolderPaths(dir, paths);
+        CollectFolderPaths(dir, items);
         foreach (var sub in Directory.GetDirectories(dir))
         {
             var name = Path.GetFileName(sub.TrimEnd(Path.DirectorySeparatorChar));
             if (skipSubDirNames.Any(s => s.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
-            CollectTreePaths(sub, paths, skipSubDirNames);
+            CollectTreePaths(sub, items, skipSubDirNames);
         }
     }
 
@@ -312,7 +326,7 @@ public static class FolderService
                 catch { }
                 remain.Add(line);
             }
-            File.WriteAllLines(log, remain, new System.Text.UTF8Encoding(false));
+            WriteLog(log, remain);
             dirs++;
         }
         return (dirs, copied);
@@ -347,19 +361,18 @@ public static class FolderService
         catch { return 0; }
     }
 
-    /// <summary>轻量条目：只带路径与加入时间（时长 0，搜索命中后再补读）</summary>
-    private static AudioItem BuildSkeleton((string Path, string Alias) p)
+    private static AudioItem BuildItem(string folder, string path, string alias, bool isIndexed)
     {
         DateTime added;
-        try { added = File.GetCreationTime(p.Path); } catch { added = DateTime.Now; }
-        return new AudioItem { FilePath = p.Path, Alias = p.Alias, DurationMs = 0, AddedAt = added };
-    }
-
-    private static AudioItem BuildItem((string Path, string Alias) p)
-    {
-        var item = BuildSkeleton(p);
-        item.DurationMs = GetDuration(p.Path);
-        return item;
+        try { added = File.GetCreationTime(path); } catch { added = DateTime.Now; }
+        return new AudioItem
+        {
+            FolderPath = folder,
+            FilePath = path,
+            IsIndexed = isIndexed,
+            Alias = alias,
+            AddedAt = added
+        };
     }
 
     private static bool IsAudio(string path)
